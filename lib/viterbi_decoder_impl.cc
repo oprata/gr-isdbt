@@ -613,7 +613,11 @@ namespace gr {
 
 #ifdef DTV_SSE2
                     viterbi_chunks_init_sse2(d_metric0, d_path0);
+                    #if defined(__aarch64__)
+                    printf("[Viterbi decoder] Choosing SSE2 implementation (on NEON)\n");
+#else
                     printf("[Viterbi decoder] Choosing SSE2 implementation\n");
+#endif
 #else
                     viterbi_chunks_init_generic(d_metric0_generic, d_path0_generic);
                     printf("[Viterbi decoder] Choosing generic (slower) implementation\n");

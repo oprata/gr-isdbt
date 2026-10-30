@@ -26,7 +26,11 @@
 #include <gnuradio/attributes.h>
 
 #ifdef DTV_SSE2
+#if defined(__aarch64__)
+#include "dtv_sse2_neon.h" // the same SSE2 intrinsics on NEON
+#else
 #include <xmmintrin.h>
+#endif
 #endif
 
 /* The two generator polynomials for the NASA Standard K=7 code.

@@ -101,6 +101,19 @@ if(SSE2_SUPPORTED)
     add_definitions(-DDTV_SSE2=1)
 endif(SSE2_SUPPORTED)
 
+# aarch64 (Raspberry Pi 4, i.MX8M): no SSE2, but the 13 SSE2 intrinsics of the
+# Viterbi decoder map one to one to NEON (dtv_sse2_neon.h). Same output as the
+# SSE2 and the generic code; the generic code is several times slower.
+if(NOT SSE2_SUPPORTED AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
+    option(ENABLE_VITERBI_NEON "Viterbi decoder: SSE2 code on NEON (aarch64)" ON)
+    if(ENABLE_VITERBI_NEON)
+        add_definitions(-DDTV_SSE2=1)
+        message(STATUS "Viterbi decoder: SSE2 code on NEON (dtv_sse2_neon.h)")
+    else()
+        message(STATUS "Viterbi decoder: generic C code (ENABLE_VITERBI_NEON=OFF)")
+    endif()
+endif()
+
 ########################################################################
 # Install built library files
 ########################################################################
