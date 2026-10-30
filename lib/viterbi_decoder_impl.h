@@ -24,6 +24,7 @@
 
 #include <isdbt/viterbi_decoder.h>
 #include <gnuradio/attributes.h>
+#include <vector>
 
 #ifdef DTV_SSE2
 #if defined(__aarch64__)
@@ -128,6 +129,10 @@ namespace gr {
 
                 // Buffer to keep the input bits
                 unsigned char* d_inbits;
+                // Depuncturing map of one block, the same for every block (the
+                // puncturing pattern restarts with each block): per position
+                // of d_inbits, -1 for an erasure, else symbol * 8 + bit.
+                std::vector<short> d_depunct;
 
                 // This is used to get rid of traceback on the first frame
                 int d_init;

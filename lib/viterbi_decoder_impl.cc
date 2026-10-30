@@ -24,6 +24,8 @@
 #endif
 
 #include "viterbi_decoder_impl.h"
+#include <algorithm>
+#include <cstring>
 #include <gnuradio/io_signature.h>
 
 namespace gr {
@@ -447,18 +449,19 @@ namespace gr {
                     }
 #endif
 
-                    // Find out the best final state
-                    bestmetric = mmresult[beststate];
-                    minmetric = mmresult[beststate];
-
-                    for (i = 1; i < 64; i++) {
-                        if (mmresult[i] > bestmetric) {
-                            bestmetric = mmresult[i];
-                            beststate = i;
-                        }
-                        if (mmresult[i] < minmetric) {
-                            minmetric = mmresult[i];
-                        }
+                    // Find out the best final state: the highest metric (the
+                    // first state that has it, as before) and the lowest
+                    // metric. Two reductions the compiler vectorises and a
+                    // memchr; same result as the former single scalar loop.
+                    {
+                        unsigned char mx = 0, mn = 255;
+                        for (i = 0; i < 64; i++)
+                            mx = std::max(mx, mmresult[i]);
+                        for (i = 0; i < 64; i++)
+                            mn = std::min(mn, mmresult[i]);
+                        beststate = (int)((const unsigned char*)memchr(mmresult, mx, 64) - mmresult);
+                        bestmetric = mx;
+                        minmetric = mn;
                     }
 
                     // Trace back
@@ -467,7 +470,7 @@ namespace gr {
                         // by clocking in the output bits in reverse order.
                         // The state has only 6 bits
                         beststate = ppresult[pos][beststate] >> 2;
-                        pos = (pos - 1 + ntraceback) % ntraceback;
+                        pos = (pos == 0) ? ntraceback - 1 : pos - 1;
                     }
 
                     // Store output byte
@@ -606,6 +609,26 @@ namespace gr {
                         throw std::bad_alloc();
                     }
 
+                    // Where each bit of a block goes after depuncturing: the
+                    // same loop as the former per-block one, run once.
+                    {
+                        int count = 0;
+                        for (int i = 0; i < d_nsymbols; i++) {
+                            for (int j = (d_m - 1); j >= 0; j--) {
+                                while (d_puncture[count % (2 * d_k)] == 0) {
+                                    d_depunct.push_back(-1);
+                                    count++;
+                                }
+                                d_depunct.push_back((short)(i * 8 + j));
+                                count++;
+                                while (d_puncture[count % (2 * d_k)] == 0) {
+                                    d_depunct.push_back(-1);
+                                    count++;
+                                }
+                            }
+                        }
+                    }
+
                     mettab[0][0] = 1;
                     mettab[0][1] = 0;
                     mettab[1][0] = 0;
@@ -697,28 +720,22 @@ namespace gr {
                              * depuncture according to the puncture vector.
                              * TODO - reduce the number of branches while depuncturing.
                              */
-                            for (int count = 0, i = 0; i < d_nsymbols; i++) {
-                                for (int j = (d_m - 1); j >= 0; j--) {
-                                    // Depuncture
-                                    while (d_puncture[count % (2 * d_k)] == 0) {
-                                        d_inbits[count++] = 2;
-                                    }
-
-                                    // Insert received bits
-                                    d_inbits[count++] = (in[(n * d_nsymbols) + i] >> j) & 1;
-
-                                    // Depuncture
-                                    while (d_puncture[count % (2 * d_k)] == 0) {
-                                        d_inbits[count++] = 2;
-                                    }
+                            // (positions precomputed in d_depunct; 2 = erasure)
+                            {
+                                const unsigned char* sym = &in[n * d_nsymbols];
+                                const short* dp = d_depunct.data();
+                                const int ndp = (int)d_depunct.size();
+                                for (int p = 0; p < ndp; p++) {
+                                    const int v = dp[p];
+                                    d_inbits[p] = (v < 0) ? 2 : (sym[v >> 3] >> (v & 7)) & 1;
                                 }
                             }
 
                             /*
                              * Decode a block.
                              */
-                            for (int in_count = 0; in_count < d_nbits; in_count++) {
-                                if ((in_count % 4) == 0) { // 0 or 3
+                            for (int in_count = 0; in_count < d_nbits; in_count += 4) {
+                                { // every 4 bits (in_count % 4 == 0)
 
 #ifdef DTV_SSE2
                                     viterbi_butterfly2_sse2(&d_inbits[in_count & 0xfffffffc],
