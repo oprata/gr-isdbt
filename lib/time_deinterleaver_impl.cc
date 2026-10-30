@@ -72,35 +72,32 @@ namespace gr {
 
             d_carriers_per_segment = d_data_carriers_mode1*((int)pow(2.0,mode-1)); 
             d_noutput = d_total_segments*d_carriers_per_segment; 
-            int mi = 0;
-
-            for (int segment=0; segment<d_nsegments_A; segment++)
-            {
-                for (int carrier = 0; carrier<d_carriers_per_segment; carrier++)
-               {
-                    mi = (5*carrier) % d_data_carriers_mode1; 
-                    //d_shift.push_back(new std::deque<gr_complex>(d_I*(d_data_carriers_mode1-1-mi),0)); 
-                    d_shift.push_back(new boost::circular_buffer<gr_complex>(d_I_A*(d_data_carriers_mode1-1-mi)+1,0)); 
-                }
+            // delay of each carrier, in the order of the symbol (A, B, C)
+            std::vector<int> delay(d_noutput);
+            for (int g = 0; g < d_noutput; g++) {
+                int segment = g / d_carriers_per_segment;
+                int carrier = g % d_carriers_per_segment;
+                int I = (segment < d_nsegments_A) ? d_I_A
+                      : (segment < d_nsegments_A + d_nsegments_B) ? d_I_B : d_I_C;
+                int mi = (5 * carrier) % d_data_carriers_mode1;
+                delay[g] = I * (d_data_carriers_mode1 - 1 - mi);
             }
-            for (int segment=0; segment<d_nsegments_B; segment++)
-            {
-                for (int carrier = 0; carrier<d_carriers_per_segment; carrier++)
-               {
-                    mi = (5*carrier) % d_data_carriers_mode1; 
-                    //d_shift.push_back(new std::deque<gr_complex>(d_I*(d_data_carriers_mode1-1-mi),0)); 
-                    d_shift.push_back(new boost::circular_buffer<gr_complex>(d_I_B*(d_data_carriers_mode1-1-mi)+1,0)); 
+            // one class per distinct delay, carriers in ascending order
+            std::vector<int> class_of(d_noutput, -1);
+            for (int g = 0; g < d_noutput; g++) {
+                int k = 0;
+                while (k < (int)d_classes.size() && d_classes[k].delay != delay[g])
+                    k++;
+                if (k == (int)d_classes.size()) {
+                    d_classes.push_back(delay_class());
+                    d_classes[k].delay = delay[g];
+                    d_classes[k].pos = 0;
                 }
+                d_classes[k].carriers.push_back(g);
             }
-            for (int segment=0; segment<d_nsegments_C; segment++)
-            {
-                for (int carrier = 0; carrier<d_carriers_per_segment; carrier++)
-               {
-                    mi = (5*carrier) % d_data_carriers_mode1; 
-                    //d_shift.push_back(new std::deque<gr_complex>(d_I*(d_data_carriers_mode1-1-mi),0)); 
-                    d_shift.push_back(new boost::circular_buffer<gr_complex>(d_I_C*(d_data_carriers_mode1-1-mi)+1,0)); 
-                }
-            }
+            for (size_t k = 0; k < d_classes.size(); k++)
+                d_classes[k].rows.assign((size_t)d_classes[k].delay * d_classes[k].carriers.size(),
+                                         gr_complex(0, 0));
         }
 
         /*
@@ -108,12 +105,7 @@ namespace gr {
          */
         time_deinterleaver_impl::~time_deinterleaver_impl()
         {
-            // (the former for (i < d_shift.size()) loop with pop_back() freed
-            // only half of the buffers: size shrinks while i grows)
-            while (!d_shift.empty()) {
-                delete d_shift.back();
-                d_shift.pop_back();
-            }
+            // the delay lines are vectors: nothing to free by hand
         }
 
         int
@@ -129,14 +121,27 @@ namespace gr {
 
                 for (int i=0; i<noutput_items; i++)
                 {
-                    for (int carrier=0; carrier<d_noutput; carrier++)
+                    const gr_complex *x = in + (size_t)i*d_noutput;
+                    gr_complex *y = out + (size_t)i*d_noutput;
+                    for (size_t k = 0; k < d_classes.size(); k++)
                     {
-                        // a simple FIFO queue performs the interleaving. 
-                        // The "difficult" part is setting the correct sizes 
-                        // for each queue. 
-                        d_shift[carrier]->push_back(in[i*d_noutput + carrier]);
-                        out[i*d_noutput + carrier] = d_shift[carrier]->front();
-                        //d_shift[carrier]->pop_front(); 
+                        delay_class &dc = d_classes[k];
+                        const int n = dc.carriers.size();
+                        const int *c = dc.carriers.data();
+                        if (dc.delay == 0) {
+                            for (int j = 0; j < n; j++)
+                                y[c[j]] = x[c[j]];
+                            continue;
+                        }
+                        // the row of this symbol holds what was written
+                        // 'delay' symbols ago: output it, then store the input
+                        gr_complex *row = dc.rows.data() + (size_t)dc.pos * n;
+                        for (int j = 0; j < n; j++) {
+                            y[c[j]] = row[j];
+                            row[j] = x[c[j]];
+                        }
+                        if (++dc.pos == dc.delay)
+                            dc.pos = 0;
                     }
                 }
                 // Tell runtime system how many output items we produced.

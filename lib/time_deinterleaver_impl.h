@@ -31,7 +31,7 @@
 #define INCLUDED_ISDBT_TIME_DEINTERLEAVER_IMPL_H
 
 #include <isdbt/time_deinterleaver.h>
-#include <boost/circular_buffer.hpp>
+#include <vector>
 
 namespace gr {
   namespace isdbt {
@@ -54,9 +54,22 @@ namespace gr {
         int d_carriers_per_segment; 
         int d_noutput; 
 
-        // this vector contains the delays of all carriers. 
-        //std::vector< std::deque<gr_complex> *> d_shift; 
-        std::vector< boost::circular_buffer<gr_complex> *> d_shift; 
+        // The delay lines of the carriers, grouped by delay. A carrier is
+        // delayed by I*(95-mi) symbols (mi = 5*carrier mod 96 inside its
+        // segment), so there are at most 96 different delays per layer.
+        // Each class keeps a ring of rows, one row per symbol holding the
+        // carriers of that delay side by side: every symbol reads and
+        // rewrites one contiguous row per class. The former layout (one
+        // heap circular_buffer per carrier, 4992 of them, ~4.5 MB for the
+        // bench signal) touched one cache line in each of 4992 buffers per
+        // symbol; on a 1 MB L2 (Raspberry Pi 4) that took more than a core.
+        struct delay_class {
+            int delay;                      // in OFDM symbols (0: no delay)
+            int pos;                        // row read, then rewritten
+            std::vector<int> carriers;      // carrier indices in the symbol
+            std::vector<gr_complex> rows;   // delay * carriers.size(), zeros at start
+        };
+        std::vector<delay_class> d_classes;
 
      public:
       //time_deinterleaver_impl(int mode, int length);
