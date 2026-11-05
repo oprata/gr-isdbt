@@ -33,6 +33,7 @@
 
 #include <gnuradio/io_signature.h>
 #include "reed_solomon_dec_isdbt_impl.h"
+#include "rs_syndrome.h"
 
 #include <stdio.h>
 
@@ -134,6 +135,19 @@ namespace gr {
             {
                 unsigned char tmp[d_N];
                 int ncorrections;
+
+                // A packet without errors (all 16 syndromes zero) is a codeword:
+                // decode_rs_char would return 0 and leave it untouched. Most
+                // packets of a good signal are like that, and the syndromes are
+                // where decode_rs_char spends its time on them; they are checked
+                // here first, faster (rs_syndrome.cc), and decode_rs_char runs
+                // only for the packets with errors.
+                if (rs_204_is_codeword(&in))
+                {
+                    bits_corrected = 0;
+                    memcpy(&out, &in, (d_k - d_s));
+                    return 0;
+                }
 
                 // add missing prefix zero padding to message
                 memset(tmp, 0, d_s);

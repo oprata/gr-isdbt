@@ -34,6 +34,7 @@ list(APPEND isdbt_sources
     byte_deinterleaver_impl.cc
     energy_descrambler_impl.cc
     reed_solomon_dec_isdbt_impl.cc
+    rs_syndrome.cc
     tmcc_encoder_impl.cc
     pilot_signals_impl.cc
     frequency_interleaver_impl.cc
@@ -111,6 +112,19 @@ if(NOT SSE2_SUPPORTED AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)
         message(STATUS "Viterbi decoder: SSE2 code on NEON (dtv_sse2_neon.h)")
     else()
         message(STATUS "Viterbi decoder: generic C code (ENABLE_VITERBI_NEON=OFF)")
+    endif()
+endif()
+
+# aarch64: the Reed-Solomon decoder's syndrome check (rs_syndrome.cc), the 16
+# syndromes at once with NEON. Same result as the table code of the other
+# architectures.
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
+    option(ENABLE_RS_NEON "Reed-Solomon syndrome check on NEON (aarch64)" ON)
+    if(ENABLE_RS_NEON)
+        add_definitions(-DISDBT_RS_NEON=1)
+        message(STATUS "Reed-Solomon syndrome check: NEON (rs_syndrome.cc)")
+    else()
+        message(STATUS "Reed-Solomon syndrome check: tables (ENABLE_RS_NEON=OFF)")
     endif()
 endif()
 
