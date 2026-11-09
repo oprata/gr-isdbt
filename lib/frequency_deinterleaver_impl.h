@@ -31,6 +31,7 @@
 #define INCLUDED_ISDBT_FREQUENCY_DEINTERLEAVER_IMPL_H
 
 #include <isdbt/frequency_deinterleaver.h>
+#include <vector>
 
 namespace gr {
   namespace isdbt {
@@ -43,8 +44,12 @@ namespace gr {
          int d_carriers_per_segment; 
          int d_noutput; 
 
-         gr_complex * d_not_random; 
-         gr_complex * d_derotated; 
+         /*!
+          * The three steps below composed into one permutation, computed in the
+          * constructor: output carrier i of a symbol is input carrier d_perm[i]
+          * (at most 13*384 carriers, so it fits in 16 bits).
+          */
+         std::vector<unsigned short> d_perm;
        
             
          static const int d_data_carriers_mode1; 
@@ -58,17 +63,22 @@ namespace gr {
          const int * d_random_perm; 
 
          /*!
-          * It simply derandomizes the carriers of each segment as specified by the standard. More 
-          * details are commented in the cc code. 
+          * Runs the three steps below on carrier indices to fill d_perm.
           */
-         gr_complex * derandomize(const gr_complex * random, gr_complex * not_random); 
+         void build_permutation();
+
+         /*!
+          * It simply derandomizes the carriers of each segment as specified by the standard. More 
+          * details are commented in the cc code. They work on carrier indices (see build_permutation()).
+          */
+         int * derandomize(const int * random, int * not_random);
          
          /*!
           * It simply derotates the carriers of each segment as specified by the standard. More 
           * details are commented in the cc code. 
           
           */
-         gr_complex * derotate(const gr_complex * rotated, gr_complex * derotated); 
+         int * derotate(const int * rotated, int * derotated);
          
          /*!
           * It performs the inter-segment interleaving as specified in the standard. More 
@@ -76,7 +86,7 @@ namespace gr {
           TODO It currently 
           * does not support differential modulation schemes, which would require a separate interleaving. 
           */
-         gr_complex * intersegment_deinterleave(const gr_complex * interleaved, gr_complex * deinterleaved); 
+         int * intersegment_deinterleave(const int * interleaved, int * deinterleaved);
 
 
 

@@ -98,22 +98,20 @@ namespace gr {
             d_mode = mode; 
             d_1seg = oneseg; 
             d_carriers_per_segment = d_data_carriers_mode1*((int)pow(2.0,mode-1)); 
-            d_noutput = d_total_segments*d_carriers_per_segment; 
+            d_noutput = d_total_segments*d_carriers_per_segment;
 
-            /*Initialize the derandomized segments*/
-            d_not_random = new gr_complex [d_noutput]; 
-            /*Initialize the derotated segments*/
-            d_derotated = new gr_complex [d_noutput]; 
-
+            d_random_perm = 0;
             if (d_mode==1){
-                d_random_perm = d_random_perm_mode1; 
+                d_random_perm = d_random_perm_mode1;
             } else if (d_mode==2){
-                d_random_perm = d_random_perm_mode2; 
+                d_random_perm = d_random_perm_mode2;
             } else if (d_mode==3){
-                d_random_perm = d_random_perm_mode3; 
+                d_random_perm = d_random_perm_mode3;
             } else {
-                printf("ISDB-t frequency deinterleaver: mode not correctly specified (it should be either 1, 2 or 3). "); 
+                printf("ISDB-t frequency deinterleaver: mode not correctly specified (it should be either 1, 2 or 3). ");
             }
+
+            build_permutation();
         }
 
         /*
@@ -121,10 +119,35 @@ namespace gr {
          */
         frequency_deinterleaver_impl::~frequency_deinterleaver_impl()
         {
-            delete[] d_not_random;
-            delete[] d_derotated;
         }
-        
+
+        /*
+         * The three steps below (derandomize, derotate, intersegment_deinterleave) only move
+         * carriers around: each one writes, at every output position, the value found at one
+         * input position. Composed, they are a single permutation of the d_noutput carriers of
+         * the symbol. Instead of running the three passes (and two temporary buffers) for
+         * every OFDM symbol, the constructor runs the very same three loops once on carrier
+         * indices: starting from in_index[k] = k, the result at output position i is the input
+         * carrier that the three passes would have put there. work() then does a single
+         * indexed read per carrier, out[i] = in[d_perm[i]], which gives exactly the same
+         * output, bit for bit, since values are only copied.
+         */
+        void frequency_deinterleaver_impl::build_permutation(){
+            std::vector<int> in_index(d_noutput);
+            std::vector<int> not_random(d_noutput);
+            std::vector<int> derotated(d_noutput);
+            std::vector<int> deinterleaved(d_noutput);
+
+            for (int k = 0; k<d_noutput; k++)
+                in_index[k] = k;
+
+            derandomize(in_index.data(), not_random.data());
+            derotate(not_random.data(), derotated.data());
+            intersegment_deinterleave(derotated.data(), deinterleaved.data());
+
+            d_perm.assign(deinterleaved.begin(), deinterleaved.end());
+        }
+
         /* The idea is the following. We have to derandomize each segment. These symbols are outputted from the randomizer
          * according to a certain vector which indicates which carrier goes in the i-th carrier. That is to say, 
          * if the first entries are (62, 13, 371, ...), this means that the the randomized symbol should have in carriers 62, 13 and 371
@@ -133,12 +156,14 @@ namespace gr {
          * We will thus simply take this vector (specified in the standard) and in the i-th carrier of the output, put the carrier 
          * of the input corresponding to the i-th entry of this vector. 
          */
-        gr_complex * frequency_deinterleaver_impl::derandomize(const gr_complex * random, gr_complex * not_random){
+        int * frequency_deinterleaver_impl::derandomize(const int * random, int * not_random){
             for (int segment = 0; segment<d_total_segments; segment++) 
             {
                 for(int carrier = 0; carrier<d_carriers_per_segment; carrier++) 
                 {
-                    not_random[carrier+segment*d_carriers_per_segment] = random[d_random_perm[carrier]+segment*d_carriers_per_segment]; 
+                    // without a valid mode there is no permutation: leave the carriers in place
+                    int src = d_random_perm ? d_random_perm[carrier] : carrier;
+                    not_random[carrier+segment*d_carriers_per_segment] = random[src+segment*d_carriers_per_segment];
                 }
 
             }
@@ -157,7 +182,7 @@ namespace gr {
          * I.e. the rotator shifts everything k places to the left, and we should thus shift everything k places 
          * to the right.
          */
-        gr_complex * frequency_deinterleaver_impl::derotate(const gr_complex * rotated, gr_complex * derotated){
+        int * frequency_deinterleaver_impl::derotate(const int * rotated, int * derotated){
             // I begin with the first segment even if its not rotated, since I would have to copy it anyway. I could save a multiplication but I believe is minimal. 
             for (int segment = 0; segment<d_total_segments; segment++) 
             {
@@ -183,7 +208,7 @@ namespace gr {
          * | s_0 | s_1 | .. | s_{L_d-1}     || s_{L_d} | s_{L_d+1} | .. || .. | s_{n*L_d-1} ||
          * 
          */
-        gr_complex * frequency_deinterleaver_impl::intersegment_deinterleave(const gr_complex * interleaved, gr_complex * deinterleaved){
+        int * frequency_deinterleaver_impl::intersegment_deinterleave(const int * interleaved, int * deinterleaved){
             // The number of segments to enter the deinterleaver. 
             int n = d_total_segments; 
             // in case of 1-seg, the corresponding segment is not interleaved so I will simply copy it in the output. 
@@ -225,11 +250,15 @@ namespace gr {
                 gr_complex *out = (gr_complex *) output_items[0];
 
 
+                // derandomize, derotate and intersegment_deinterleave in a single pass
+                // (see build_permutation())
+                const unsigned short * perm = d_perm.data();
                 for (int i = 0; i < noutput_items; i++)
                 {
-                    derandomize(&in[i*d_noutput], d_not_random); 
-                    derotate(d_not_random, d_derotated); 
-                    intersegment_deinterleave(d_derotated, &out[i*d_noutput]); 
+                    const gr_complex * symbol_in = &in[i*d_noutput];
+                    gr_complex * symbol_out = &out[i*d_noutput];
+                    for (int carrier = 0; carrier<d_noutput; carrier++)
+                        symbol_out[carrier] = symbol_in[perm[carrier]];
                 }
 
                 // Tell runtime system how many output items we produced.
