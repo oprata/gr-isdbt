@@ -76,33 +76,15 @@ namespace gr {
 			d_nsegments_A = segments_A;
 			d_nsegments_B = segments_B;
 			d_nsegments_C = segments_C;
-			if (d_const_size_A==4) {
-                find_constellation_value_lA = &symbol_demapper_impl::find_constellation_value_qpsk; 
-            } else if (d_const_size_A==16) {
-                find_constellation_value_lA = &symbol_demapper_impl::find_constellation_value_16qam; 
-            } else if (d_const_size_A==64) {
-                find_constellation_value_lA = &symbol_demapper_impl::find_constellation_value_64qam; 
-            } else {
-            std::cout << "symbol_demapper: error in d_const_size_A\n"; 
+            // The constellation of each layer is now chosen once per layer in work()
+            // (demap_layer()), not through a pointer to member function per carrier.
+            if (d_const_size_A!=4 && d_const_size_A!=16 && d_const_size_A!=64) {
+                std::cout << "symbol_demapper: error in d_const_size_A\n";
             }
-
-            if (d_const_size_B==4) {
-                find_constellation_value_lB = &symbol_demapper_impl::find_constellation_value_qpsk; 
-	        } else if (d_const_size_B==16) {
-                find_constellation_value_lB = &symbol_demapper_impl::find_constellation_value_16qam; 
-		    } else if (d_const_size_B==64) {
-                find_constellation_value_lB = &symbol_demapper_impl::find_constellation_value_64qam; 
-			} else {
+            if (d_const_size_B!=4 && d_const_size_B!=16 && d_const_size_B!=64) {
 				std::cout << "symbol_demapper: error in d_const_size_B\n";
 			}
-
-            if (d_const_size_C == 4) {
-                find_constellation_value_lC = &symbol_demapper_impl::find_constellation_value_qpsk; 
-			} else if (d_const_size_C == 16) {
-                find_constellation_value_lC = &symbol_demapper_impl::find_constellation_value_16qam; 
-			} else if (d_const_size_C == 64) {
-                find_constellation_value_lC = &symbol_demapper_impl::find_constellation_value_64qam; 
-			} else {
+            if (d_const_size_C!=4 && d_const_size_C!=16 && d_const_size_C!=64) {
 				std::cout << "symbol_demapper: error in d_const_size_C\n";
 			}
 
@@ -125,24 +107,71 @@ namespace gr {
         {
         }
 
-        unsigned int 
-            symbol_demapper_impl::find_constellation_value_qpsk(gr_complex val)
+        /*
+         * The decision for one carrier. These are the expressions of the former
+         * find_constellation_value_qpsk/16qam/64qam, unchanged (the same float
+         * comparisons, combined with & and |, so a NaN gives the same bits), with
+         * the thresholds passed in: work() reads them once per call, because the
+         * output is an unsigned char pointer and the compiler would otherwise reload
+         * the static members after every store.
+         */
+        static inline unsigned int
+            constellation_value_qpsk(gr_complex val)
             {
                 return (val.real()<0)<<1 | (val.imag()<0); 
             }
 
-        unsigned int 
-            symbol_demapper_impl::find_constellation_value_16qam(gr_complex val)
+        static inline unsigned int
+            constellation_value_16qam(gr_complex val, float th_16qam, float minus_th_16qam)
             {
-                return ((val.real()<0)<<3) | ((val.real()<d_th_16qam & val.real()>-d_th_16qam)<<1) | ((val.imag()<0)<<2) | ((val.imag()<d_th_16qam & val.imag()>-d_th_16qam)); 
-
+                return ((val.real()<0)<<3) | ((val.real()<th_16qam & val.real()>minus_th_16qam)<<1) | ((val.imag()<0)<<2) | ((val.imag()<th_16qam & val.imag()>minus_th_16qam));
             }
 
-        unsigned int 
-            symbol_demapper_impl::find_constellation_value_64qam(gr_complex val)
+        static inline unsigned int
+            constellation_value_64qam(gr_complex val, float th_64qam, float two_th_64qam, float three_th_64qam,
+                    float minus_th_64qam, float minus_two_th_64qam, float minus_three_th_64qam)
             {
-                return ((val.real()<0)<<5) | ((val.real()<2*d_th_64qam & val.real()>-2*d_th_64qam)<<3) | (( (val.real()>d_th_64qam & val.real()<3*d_th_64qam)|(val.real()<-d_th_64qam & val.real()>-3*d_th_64qam) )<<1) \
-                    | ((val.imag()<0)<<4) | ((val.imag()<2*d_th_64qam & val.imag()>-2*d_th_64qam)<<2) | (( (val.imag()>d_th_64qam & val.imag()<3*d_th_64qam)|(val.imag()<-d_th_64qam & val.imag()>-3*d_th_64qam) )) ; 
+                return ((val.real()<0)<<5) | ((val.real()<two_th_64qam & val.real()>minus_two_th_64qam)<<3) | (( (val.real()>th_64qam & val.real()<three_th_64qam)|(val.real()<minus_th_64qam & val.real()>minus_three_th_64qam) )<<1) \
+                    | ((val.imag()<0)<<4) | ((val.imag()<two_th_64qam & val.imag()>minus_two_th_64qam)<<2) | (( (val.imag()>th_64qam & val.imag()<three_th_64qam)|(val.imag()<minus_th_64qam & val.imag()>minus_three_th_64qam) )) ;
+            }
+
+        /*
+         * Demaps the ncarriers carriers of one layer of one symbol. The constellation is
+         * chosen once, outside the loop over the carriers.
+         */
+        void
+            symbol_demapper_impl::demap_layer(int const_size, const gr_complex * in, unsigned char * out, int ncarriers) const
+            {
+                // the same float values as the expressions of the former functions:
+                // d_th_16qam, -d_th_16qam, d_th_64qam, 2*d_th_64qam, 3*d_th_64qam, -d_th_64qam,
+                // -2*d_th_64qam and -3*d_th_64qam
+                const float th_16qam = d_th_16qam;
+                const float minus_th_16qam = -d_th_16qam;
+                const float th_64qam = d_th_64qam;
+                const float two_th_64qam = 2*d_th_64qam;
+                const float three_th_64qam = 3*d_th_64qam;
+                const float minus_th_64qam = -d_th_64qam;
+                const float minus_two_th_64qam = -2*d_th_64qam;
+                const float minus_three_th_64qam = -3*d_th_64qam;
+
+                switch (const_size) {
+                    case 4:
+                        for (int carrier = 0; carrier<ncarriers; carrier++)
+                            out[carrier] = constellation_value_qpsk(in[carrier]);
+                        break;
+                    case 16:
+                        for (int carrier = 0; carrier<ncarriers; carrier++)
+                            out[carrier] = constellation_value_16qam(in[carrier], th_16qam, minus_th_16qam);
+                        break;
+                    case 64:
+                        for (int carrier = 0; carrier<ncarriers; carrier++)
+                            out[carrier] = constellation_value_64qam(in[carrier], th_64qam, two_th_64qam, three_th_64qam,
+                                    minus_th_64qam, minus_two_th_64qam, minus_three_th_64qam);
+                        break;
+                    default:
+                        // an unknown constellation (already reported by the constructor)
+                        break;
+                }
             }
 
         int
@@ -160,20 +189,14 @@ namespace gr {
                 bool out_B_connected = output_items.size()>=2;
                 bool out_C_connected = output_items.size()>=3;		
 				//printf("output_items.size() = %lu\n", output_items.size());		
-                int a, b, c;
 				//printf("---SYMBOL DEMAPPER-> noutput_items = %d\n",noutput_items);
 				for (int i = 0; i < noutput_items; i++)
                 {
-                    for (int carrier = 0; carrier<d_noutput_A; carrier++){
-						out_A[i*d_noutput_A+carrier] = (this->*find_constellation_value_lA)(in[i*d_noutput+carrier]);
-					}
-					if(out_B_connected) for (int carrier = d_noutput_A; carrier<d_noutput_A+d_noutput_B; carrier++){
-						out_B[i*d_noutput_B+carrier-d_noutput_A] = (this->*find_constellation_value_lB)(in[i*d_noutput+carrier]);
-					}
-                    if (out_C_connected) for (int carrier = d_noutput_A+d_noutput_B; carrier<d_noutput; carrier++){
-						out_C[i*d_noutput_C+carrier-(d_noutput_A+d_noutput_B)] = (this->*find_constellation_value_lC)(in[i*d_noutput+carrier]);
-					}
-
+                    demap_layer(d_const_size_A, &in[i*d_noutput], &out_A[i*d_noutput_A], d_noutput_A);
+					if (out_B_connected)
+                        demap_layer(d_const_size_B, &in[i*d_noutput+d_noutput_A], &out_B[i*d_noutput_B], d_noutput_B);
+                    if (out_C_connected)
+                        demap_layer(d_const_size_C, &in[i*d_noutput+d_noutput_A+d_noutput_B], &out_C[i*d_noutput_C], d_noutput_C);
                 }
 
                 // Tell runtime system how many output items we produced.

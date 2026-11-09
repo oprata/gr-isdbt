@@ -53,11 +53,6 @@ namespace gr {
 				int d_nsegments_B;
 				int d_nsegments_C;	
 
-                //Pointers to the functions that finds the bit-word given the complex symbol. 
-                unsigned int (symbol_demapper_impl::*find_constellation_value_lA)(gr_complex val); 
-                unsigned int (symbol_demapper_impl::*find_constellation_value_lB)(gr_complex val); 
-                unsigned int (symbol_demapper_impl::*find_constellation_value_lC)(gr_complex val); 
-
                 int d_carriers_per_segment; 
                 int d_noutput; 
                 int d_noutput_A; 
@@ -65,28 +60,12 @@ namespace gr {
                 int d_noutput_C; 
                 
                 /*!
-                 * \brief Given an incoming complex symbol, it outputs the corresponding bit-word assuming a 
-                 * QPSK modulation. 
+                 * \brief Given the complex symbols of the ncarriers carriers of one layer, it outputs
+                 * the corresponding bit-words for the constellation of that layer (4, 16 or 64).
                  *
                  * Taking advantage of the Grey's coding used in the standard, this method is relatively fast. 
                  */
-                unsigned int find_constellation_value_qpsk(gr_complex val);
-            
-                /*!
-                 * \brief Given an incoming complex symbol, it outputs the corresponding bit-word assuming a 
-                 * 16QAM modulation. 
-                 *
-                 * Taking advantage of the Grey's coding used in the standard, this method is relatively fast. 
-                 */
-				unsigned int find_constellation_value_16qam(gr_complex val);
-
-				 /*!
-                 * \brief Given an incoming complex symbol, it outputs the corresponding bit-word assuming a 
-                 * 64QAM modulation. 
-                 *
-                 * Taking advantage of the Grey's coding used in the standard, this method is relatively fast. 
-                 */
-                unsigned int find_constellation_value_64qam(gr_complex val);
+                void demap_layer(int const_size, const gr_complex * in, unsigned char * out, int ncarriers) const;
 
             public:
                 symbol_demapper_impl(int mode, int segments_A, int constellation_size_A, int segments_B, int constellation_size_B, int segments_C, int constellation_size_C);
