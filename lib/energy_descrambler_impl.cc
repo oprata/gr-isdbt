@@ -133,6 +133,16 @@ namespace gr {
                     else 
                     {
                         init_prbs();
+                        // A call that covered the next frame_begin too would not
+                        // restart the PRBS there and the RS would drop that whole
+                        // frame: stop there, the next call starts at it.
+                        for (size_t t = 1; t < tags.size(); t++) {
+                            if (tags[t].offset > nread) {
+                                to_consume = tags[t].offset - nread;
+                                to_out = to_consume;
+                                break;
+                            }
+                        }
                     }
                 }
 
