@@ -33,6 +33,7 @@
 
 #include <gnuradio/io_signature.h>
 #include "ofdm_synchronization_impl.h"
+#include <algorithm>
 #include <complex>
 #include <math.h>
 #include <gnuradio/math.h>
@@ -620,9 +621,20 @@ namespace gr {
                 d_fft_calculator.execute(); 
 
                 // I have to perform an fftshift
-                unsigned int len = (unsigned int)(ceil(d_fft_length/2.0)); 
-                memcpy(&out[0], &d_fft_calculator.get_outbuf()[len], sizeof(gr_complex)*(d_fft_length-len)); 
-                memcpy(&out[d_fft_length-len], &(d_fft_calculator.get_outbuf()[0]), sizeof(gr_complex)*len);
+                // Only the carriers read afterwards are copied: the active ones,
+                // shifted by up to d_freq_offset_max either way (the integer
+                // frequency estimator and d_integer_freq_derotated). out[k] is
+                // still outbuf[(k + len) % fft]: the same values, about 2/3 of
+                // the copy in mode 3.
+                const gr_complex * fft_out = d_fft_calculator.get_outbuf();
+                const int len = (int)(ceil(d_fft_length/2.0)); 
+                const int first = std::max(0, d_zeros_on_left - d_freq_offset_max);
+                const int last = std::min(d_fft_length, d_zeros_on_left + d_freq_offset_max + d_active_carriers);
+                const int split = d_fft_length - len;   // out[split] = outbuf[0]
+                if (first < std::min(last, split))
+                    memcpy(&out[first], &fft_out[first + len], sizeof(gr_complex)*(std::min(last, split) - first));
+                if (std::max(first, split) < last)
+                    memcpy(&out[std::max(first, split)], &fft_out[std::max(first, split) - split], sizeof(gr_complex)*(last - std::max(first, split)));
 
             }
 
@@ -727,7 +739,27 @@ namespace gr {
                 // Calculate norm
                 low = lookup_stop - (d_cp_length + d_fft_length - 1);
                 size = lookup_start - low + 1;
-                volk_32fc_magnitude_squared_32f(&d_norm[low], &in[low], size);
+                if (lookup_start - lookup_stop <= 64)
+                {
+                    // Tracking: the sums below read d_norm only in two windows,
+                    // [lookup_stop-cp+1, lookup_start-1] and the same one fft
+                    // earlier, about 1/8 of [low, lookup_start] in mode 3.
+                    // Both calls start at low + a multiple of 16 points (the
+                    // first window starts at low + fft, the second at low), so
+                    // VOLK sees the same alignment and picks the same kernel as
+                    // for the whole range; the first one ends where the whole
+                    // range ends (same tail), the second one covers whole
+                    // blocks of 16 (no tail, as in the middle of the whole
+                    // range). Every value read is the one the whole call gives.
+                    const int w1 = low + d_fft_length;   // = lookup_stop - cp + 1
+                    volk_32fc_magnitude_squared_32f(&d_norm[w1], &in[w1], lookup_start - w1 + 1);
+                    const int n2 = ((lookup_start - d_fft_length - low) + 15) / 16 * 16;
+                    volk_32fc_magnitude_squared_32f(&d_norm[low], &in[low], n2);
+                }
+                else
+                {
+                    volk_32fc_magnitude_squared_32f(&d_norm[low], &in[low], size);
+                }
 
                 // Calculate gamma on each point
                 //TODO check these boundaries!!!!!!!
