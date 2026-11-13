@@ -89,6 +89,17 @@ namespace gr {
       std::chrono::steady_clock::time_point d_last_publish;
       void publish_stats(bool force);
 
+      // The uncorrectable packets are not output, so the input and output
+      // offsets differ by the packets dropped so far. The stream tags are
+      // moved by that difference (a tag on a dropped packet goes to the
+      // next output packet), and the packet after a run of dropped ones
+      // carries an "rs_dropped" tag (uint64: how many were dropped), so that
+      // a consumer can keep the timing of the TS (its PCR).
+      uint64_t d_dropped_pending;
+      pmt::pmt_t d_key_dropped;
+      pmt::pmt_t d_srcid;
+      void move_tags(int consumed);
+
       // Used to average the BER
       float d_alpha_avg;
       // the last ber_out, used to average

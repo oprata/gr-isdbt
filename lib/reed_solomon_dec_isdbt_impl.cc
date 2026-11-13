@@ -36,6 +36,7 @@
 #include "rs_syndrome.h"
 
 #include <stdio.h>
+#include <vector>
 
 namespace gr {
     namespace isdbt {
@@ -87,6 +88,12 @@ namespace gr {
             d_last_publish = std::chrono::steady_clock::now();
             message_port_register_out(pmt::mp("stats"));
 
+            d_dropped_pending = 0;
+            d_key_dropped = pmt::mp("rs_dropped");
+            d_srcid = pmt::mp("reed_solomon_dec_isdbt");
+            // tags follow their packet (see move_tags)
+            set_tag_propagation_policy(TPP_DONT);
+
         }
 
         /*
@@ -119,6 +126,20 @@ namespace gr {
                 dict = pmt::dict_add(dict, pmt::mp("corrected_bits"), pmt::from_uint64(d_stat_bits));
                 dict = pmt::dict_add(dict, pmt::mp("uncorrectable"), pmt::from_uint64(d_stat_uncorrectable));
                 message_port_pub(pmt::mp("stats"), dict);
+            }
+
+        void
+            reed_solomon_dec_isdbt_impl::move_tags(int consumed)
+            {
+                // input offset - output offset: the packets dropped before
+                // this call; a tag on a packet dropped in this call lands on
+                // the next output packet
+                const uint64_t nread = nitems_read(0);
+                const uint64_t shift = nread - nitems_written(0);
+                std::vector<tag_t> tags;
+                get_tags_in_range(tags, 0, nread, nread + (uint64_t)consumed);
+                for (const tag_t &t : tags)
+                    add_item_tag(0, t.offset - shift, t.key, t.value, t.srcid);
             }
 
         void
@@ -204,14 +225,21 @@ namespace gr {
                         d_last_ber_out = 0.5; 
 
                         d_stat_uncorrectable++;
+                        d_dropped_pending++;
                         publish_stats(false);
 
+                        move_tags(i+1);
                         consume_each(i+1); 
                         return i; 
                     }
                     else 
                     {
                         //printf("RS: possible to correct. RS_status: %i\n", rs_status);
+                        if (d_dropped_pending) {
+                            add_item_tag(0, nitems_written(0) + (uint64_t)i, d_key_dropped,
+                                         pmt::from_uint64(d_dropped_pending), d_srcid);
+                            d_dropped_pending = 0;
+                        }
                         d_stat_packets++;
                         if (nerrors_corrected > 0)
                             d_stat_corr_packets++;
@@ -261,6 +289,7 @@ namespace gr {
                 publish_stats(false);
 
                 // Tell runtime system how many output items we produced.
+                move_tags(noutput_items);
                 consume_each(noutput_items); 
                 return noutput_items;
                     
