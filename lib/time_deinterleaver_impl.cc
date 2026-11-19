@@ -35,6 +35,12 @@
 #include "time_deinterleaver_impl.h"
 #include <stdio.h>
 
+// The delay-line row of the class this many classes ahead is prefetched
+// while the current one is copied (see general_work).
+#ifndef TDI_PREFETCH_AHEAD
+#define TDI_PREFETCH_AHEAD 2
+#endif
+
 namespace gr {
     namespace isdbt {
 
@@ -123,8 +129,28 @@ namespace gr {
                 {
                     const gr_complex *x = in + (size_t)i*d_noutput;
                     gr_complex *y = out + (size_t)i*d_noutput;
-                    for (size_t k = 0; k < d_classes.size(); k++)
+                    const size_t nclasses = d_classes.size();
+                    for (size_t k = 0; k < nclasses; k++)
                     {
+#if defined(__GNUC__)
+                        // The rows were written 'delay' symbols ago, so on a
+                        // CPU with a small cache (the 1 MB L2 and no L3 of a
+                        // Raspberry Pi 4) they come from memory. Asking for
+                        // the row of a class further on while this one is
+                        // copied keeps several reads in flight. It is only a
+                        // hint: the data and the order of the copies do not
+                        // change.
+                        if (k + TDI_PREFETCH_AHEAD < nclasses) {
+                            const delay_class &pf = d_classes[k + TDI_PREFETCH_AHEAD];
+                            if (pf.delay != 0) {
+                                const char *p = reinterpret_cast<const char *>(
+                                    pf.rows.data() + (size_t)pf.pos * pf.carriers.size());
+                                const size_t bytes = pf.carriers.size() * sizeof(gr_complex);
+                                for (size_t b = 0; b < bytes; b += 64)
+                                    __builtin_prefetch(p + b, 1, 1);
+                            }
+                        }
+#endif
                         delay_class &dc = d_classes[k];
                         const int n = dc.carriers.size();
                         const int *c = dc.carriers.data();
