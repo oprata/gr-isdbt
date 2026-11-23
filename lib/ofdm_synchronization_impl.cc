@@ -71,6 +71,22 @@ void interpolate_between_pilots(gr_complex *g, int first, int count,
     }
 }
 
+// out = in / h, in one pass and in the order of the four VOLK calls it
+// replaces: in * conj(h), |h|^2, 1 / |h|^2, the product by it.
+ISDBT_NO_FMA
+void equalize(gr_complex *out, const gr_complex *in, const gr_complex *h, int n)
+{
+    ISDBT_NO_FMA_BODY
+    for (int k = 0; k < n; k++) {
+        const float ar = in[k].real(), ai = in[k].imag();
+        const float hr = h[k].real(), hi = h[k].imag();
+        const float pr = ar * hr + ai * hi;
+        const float pi = ai * hr - ar * hi;
+        const float inv = 1.0f / (hr * hr + hi * hi);
+        out[k] = gr_complex(pr * inv, pi * inv);
+    }
+}
+
 } // namespace
 #include <algorithm>
 #include <complex>
@@ -1085,10 +1101,9 @@ namespace gr {
                         // when its usage is widespread. 
                         //volk_32fc_x2_divide_32fc(&out[i*d_active_carriers], d_integer_freq_derotated, d_channel_gain, d_active_carriers);
                         
-                        volk_32fc_x2_multiply_conjugate_32fc(&out[i*d_active_carriers], d_integer_freq_derotated, d_channel_gain, d_active_carriers);
-                        volk_32fc_magnitude_squared_32f(d_channel_gain_mag_sq, d_channel_gain, d_active_carriers);
-                        volk_32f_x2_divide_32f(d_channel_gain_mag_sq, d_ones, d_channel_gain_mag_sq, d_active_carriers);
-                        volk_32fc_32f_multiply_32fc(&out[i*d_active_carriers], &out[i*d_active_carriers], d_channel_gain_mag_sq, d_active_carriers);
+                        // The four VOLK passes that were here (in * conj(h), |h|^2,
+                        // 1/|h|^2, the product) now in one pass over the carriers.
+                        equalize(&out[i*d_active_carriers], d_integer_freq_derotated, d_channel_gain, d_active_carriers);
                         // Using what follows instead, is actually slower (seems that taking powers is worse than simply dividing).
                         //volk_32fc_s32f_power_32fc(d_channel_gain_inv, d_channel_gain, -1.0, d_active_carriers);
                         //volk_32fc_x2_multiply_32fc(&out[i*d_active_carriers], d_integer_freq_derotated, d_channel_gain_inv, d_active_carriers);
