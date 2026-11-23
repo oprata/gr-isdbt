@@ -120,6 +120,10 @@ namespace gr {
                 gr_complex * d_coeffs_linear_estimate_first;
                 gr_complex * d_aux_linear_estimate_first;
                 gr_complex * d_coeffs_linear_estimate_last;
+                // Their real parts (the imaginary parts are 0), for the one-loop
+                // interpolation
+                float d_weights_linear_estimate_first[11];
+                float d_weights_linear_estimate_last[11];
                 gr_complex * d_aux_linear_estimate_last;
                 float * d_channel_gain_mag_sq;
                 float * d_ones;

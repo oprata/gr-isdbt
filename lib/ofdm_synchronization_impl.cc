@@ -33,6 +33,45 @@
 
 #include <gnuradio/io_signature.h>
 #include "ofdm_synchronization_impl.h"
+
+// The loops below replace VOLK calls and must give the same bits: each product
+// rounded on its own before it is added, as VOLK did. GCC fuses a multiply and
+// an add into one instruction by default on ARM (one rounding less), so it is
+// turned off for these loops only.
+#if defined(__GNUC__) && !defined(__clang__)
+#define ISDBT_NO_FMA __attribute__((optimize("fp-contract=off")))
+#define ISDBT_NO_FMA_BODY
+#elif defined(__clang__)
+#define ISDBT_NO_FMA
+#define ISDBT_NO_FMA_BODY _Pragma("clang fp contract(off)")
+#else
+#define ISDBT_NO_FMA
+#define ISDBT_NO_FMA_BODY
+#endif
+
+namespace {
+
+// Linear interpolation between scattered pilots 12 carriers apart: carriers
+// first+1 .. first+11 of each of 'count' intervals. w1 and w2 are the real
+// weights of the two pilots (the real parts of the coefficient arrays; their
+// imaginary parts are 0, so the complex product VOLK made is exactly these two
+// real products).
+ISDBT_NO_FMA
+void interpolate_between_pilots(gr_complex *g, int first, int count,
+                                const float *w1, const float *w2)
+{
+    ISDBT_NO_FMA_BODY
+    for (int i = 0; i < count; i++, first += 12) {
+        const float r0 = g[first].real(), i0 = g[first].imag();
+        const float r1 = g[first + 12].real(), i1 = g[first + 12].imag();
+        for (int j = 0; j < 11; j++) {
+            const float a = w1[j], b = w2[j];
+            g[first + 1 + j] = gr_complex(a * r0 + b * r1, a * i0 + b * i1);
+        }
+    }
+}
+
+} // namespace
 #include <algorithm>
 #include <complex>
 #include <math.h>
@@ -189,6 +228,8 @@ namespace gr {
                   for (int i=1; i<12; i++){
                       d_coeffs_linear_estimate_first[i-1] = gr_complex(1.0-i/12.0,0.0);
                       d_coeffs_linear_estimate_last[i-1] = gr_complex(i/12.0,0.0);
+                      d_weights_linear_estimate_first[i-1] = d_coeffs_linear_estimate_first[i-1].real();
+                      d_weights_linear_estimate_last[i-1] = d_coeffs_linear_estimate_last[i-1].real();
                   }
 
                   d_previous_channel_gain = (gr_complex *)volk_malloc(d_active_carriers*sizeof(gr_complex), d_align); 
@@ -441,20 +482,12 @@ namespace gr {
                 int current_sp_carrier = 3*current_symbol; 
                 // Next sp carrier
                 int next_sp_carrier = 12 + 3*current_symbol; 
-                for (int i = 0; i < d_sp_carriers_size-1; i++)
-                {
-
-                    volk_32fc_s32fc_multiply_32fc(d_aux_linear_estimate_first, d_coeffs_linear_estimate_first, channel_gain[current_sp_carrier], 11); 
-                    volk_32fc_s32fc_multiply_32fc(d_aux_linear_estimate_last, d_coeffs_linear_estimate_last, channel_gain[next_sp_carrier], 11); 
-                    for (int j = 1; j < 12; j++)
-                    {
-                        channel_gain[current_sp_carrier+j] = d_aux_linear_estimate_first[j-1] + d_aux_linear_estimate_last[j-1];
-                    }
- 
-                    current_sp_carrier += 12;
-                    next_sp_carrier += 12;
-
-                }
+                // One loop instead of two VOLK calls of 11 carriers per interval
+                // (~940 calls per symbol); same products, same sums.
+                interpolate_between_pilots(channel_gain, current_sp_carrier, d_sp_carriers_size-1,
+                                           d_weights_linear_estimate_first, d_weights_linear_estimate_last);
+                current_sp_carrier += 12*(d_sp_carriers_size-1);
+                next_sp_carrier += 12*(d_sp_carriers_size-1);
                 /////////////////////////////////////////////////////////////
                 //take care of extreme cases: first carriers and last carriers
                 /////////////////////////////////////////////////////////////
@@ -492,10 +525,16 @@ namespace gr {
             // We get each sp carrier position. We now know which is the current symbol (0, 1, 2 or 3)
             for (int current_sp_carrier = 3*current_symbol; current_sp_carrier<d_active_carriers-1; current_sp_carrier+=12)
             {
-                channel_gain[current_sp_carrier] = in[current_sp_carrier]/d_pilot_values[current_sp_carrier];
+                // The pilots are real (+-4/3): dividing each part by the pilot gives
+                // the same bits as the complex division, without its libgcc call.
+                const float p = d_pilot_values[current_sp_carrier].real();
+                channel_gain[current_sp_carrier] = gr_complex(in[current_sp_carrier].real() / p,
+                                                              in[current_sp_carrier].imag() / p);
             }
             //we then calculate the gain on the CP
-            channel_gain[d_active_carriers-1] = in[d_active_carriers-1]/d_pilot_values[d_active_carriers-1];
+            const float p_cp = d_pilot_values[d_active_carriers-1].real();
+            channel_gain[d_active_carriers-1] = gr_complex(in[d_active_carriers-1].real() / p_cp,
+                                                           in[d_active_carriers-1].imag() / p_cp);
        }
 
 
