@@ -157,7 +157,9 @@ namespace gr {
                         int ntraceback,
                         unsigned char* outbuf);
 #ifdef ISDBT_VITERBI_NEON
-                int viterbi_get_output_neon(int8x16_t mm0[4],
+                // inlined in general_work: the state stays in registers
+                // across the output of each byte too
+                __attribute__((always_inline)) inline int viterbi_get_output_neon(int8x16_t mm0[4],
                         int8x16_t pp0[4],
                         int ntraceback,
                         unsigned char* outbuf);
