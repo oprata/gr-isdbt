@@ -413,6 +413,124 @@ namespace gr {
             }
 #endif
 
+#ifdef ISDBT_VITERBI_NEON
+            namespace {
+            // One half of viterbi_butterfly2_sse2 (one decoded bit, two input
+            // symbols): the same operations in the same order, on registers.
+            // and/andnot/or of SSE2 is one bit select here (vbsl).
+            inline __attribute__((always_inline)) void neon_step(const int8x16_t bt[2][2],
+                    unsigned char s0, unsigned char s1,
+                    const int8x16_t* metric0, const int8x16_t* path0,
+                    int8x16_t* metric1, int8x16_t* path1)
+            {
+                const int8x16_t sym0v = vdupq_n_s8((int8_t)s0);
+                const int8x16_t sym1v = vdupq_n_s8((int8_t)s1);
+                for (int i = 0; i < 2; i++) {
+                    int8x16_t metsv, metsvm;
+                    if (s0 == 2) {
+                        metsvm = veorq_s8(bt[1][i], sym1v);
+                        metsv = vsubq_s8(vdupq_n_s8(1), metsvm);
+                    } else if (s1 == 2) {
+                        metsvm = veorq_s8(bt[0][i], sym0v);
+                        metsv = vsubq_s8(vdupq_n_s8(1), metsvm);
+                    } else {
+                        metsvm = vaddq_s8(veorq_s8(bt[0][i], sym0v), veorq_s8(bt[1][i], sym1v));
+                        metsv = vsubq_s8(vdupq_n_s8(2), metsvm);
+                    }
+
+                    const int8x16_t m0 = vaddq_s8(metric0[i], metsv);
+                    const int8x16_t m1 = vaddq_s8(metric0[i + 2], metsvm);
+                    const int8x16_t m2 = vaddq_s8(metric0[i], metsvm);
+                    const int8x16_t m3 = vaddq_s8(metric0[i + 2], metsv);
+
+                    const uint8x16_t decision0 = vcgtq_s8(vsubq_s8(m0, m1), vdupq_n_s8(0));
+                    const uint8x16_t decision1 = vcgtq_s8(vsubq_s8(m2, m3), vdupq_n_s8(0));
+                    const int8x16_t survivor0 = vbslq_s8(decision0, m0, m1);
+                    const int8x16_t survivor1 = vbslq_s8(decision1, m2, m3);
+
+                    // 16-bit lanes, as _mm_slli_epi16
+                    const int8x16_t shift0 =
+                        vreinterpretq_s8_s16(vshlq_n_s16(vreinterpretq_s16_s8(path0[i]), 1));
+                    const int8x16_t shift1 = vaddq_s8(
+                        vreinterpretq_s8_s16(vshlq_n_s16(vreinterpretq_s16_s8(path0[2 + i]), 1)),
+                        vdupq_n_s8(1));
+
+                    metric1[2 * i] = vzip1q_s8(survivor0, survivor1);
+                    metric1[2 * i + 1] = vzip2q_s8(survivor0, survivor1);
+                    const int8x16_t tmp0 = vbslq_s8(decision0, shift0, shift1);
+                    const int8x16_t tmp1 = vbslq_s8(decision1, shift0, shift1);
+                    path1[2 * i] = vzip1q_s8(tmp0, tmp1);
+                    path1[2 * i + 1] = vzip2q_s8(tmp0, tmp1);
+                }
+            }
+
+            // viterbi_butterfly2_sse2 on registers: 4 symbols, 2 bits; the
+            // state ends where it started (mm, pp)
+            inline __attribute__((always_inline)) void neon_butterfly2(const int8x16_t bt[2][2],
+                    const unsigned char* symbols, int8x16_t* mm, int8x16_t* pp)
+            {
+                int8x16_t mm1[4], pp1[4];
+                neon_step(bt, symbols[0], symbols[1], mm, pp, mm1, pp1);
+                neon_step(bt, symbols[2], symbols[3], mm1, pp1, mm, pp);
+            }
+            } // namespace
+
+            // viterbi_get_output_sse2 on registers. The best state is the first
+            // one with the highest metric (unsigned, as the bytes of
+            // mmresult), found by a reduction and a mask instead of storing
+            // the metrics and memchr.
+            int viterbi_decoder_impl::viterbi_get_output_neon(
+                    int8x16_t mm0[4], int8x16_t pp0[4], int ntraceback, unsigned char* outbuf)
+            {
+                int i;
+                store_pos = (store_pos + 1) % ntraceback;
+                for (i = 0; i < 4; i++)
+                    vst1q_s8((int8_t*)&ppresult[store_pos][i * 16], pp0[i]);
+
+                const uint8x16_t u0 = vreinterpretq_u8_s8(mm0[0]);
+                const uint8x16_t u1 = vreinterpretq_u8_s8(mm0[1]);
+                const uint8x16_t u2 = vreinterpretq_u8_s8(mm0[2]);
+                const uint8x16_t u3 = vreinterpretq_u8_s8(mm0[3]);
+                const unsigned char mx = vmaxvq_u8(vmaxq_u8(vmaxq_u8(u0, u1), vmaxq_u8(u2, u3)));
+                const unsigned char mn = vminvq_u8(vminq_u8(vminq_u8(u0, u1), vminq_u8(u2, u3)));
+                int beststate = 0;
+                {
+                    const uint8x16_t vmx = vdupq_n_u8(mx);
+                    const uint8x16_t u[4] = { u0, u1, u2, u3 };
+                    for (i = 0; i < 4; i++) {
+                        // 4 bits per lane: the first lane equal to mx
+                        const uint64_t mask = vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(
+                                vreinterpretq_u16_u8(vceqq_u8(u[i], vmx)), 4)), 0);
+                        if (mask) {
+                            beststate = i * 16 + (__builtin_ctzll(mask) >> 2);
+                            break;
+                        }
+                    }
+                }
+                const int bestmetric = mx;
+                const int minmetric = mn;
+
+                // Trace back (as viterbi_get_output_sse2)
+                int pos = 0;
+                for (i = 0, pos = store_pos; i < (ntraceback - 1); i++) {
+                    beststate = ppresult[pos][beststate] >> 2;
+                    pos = (pos == 0) ? ntraceback - 1 : pos - 1;
+                }
+                *outbuf = ppresult[pos][beststate];
+
+                // Zero out the path variable and prevent metric overflow
+                for (i = 0; i < 4; i++) {
+                    pp0[i] = vdupq_n_s8(0);
+                    mm0[i] = vsubq_s8(mm0[i], vdupq_n_s8((int8_t)minmetric));
+                }
+
+                int correct_bits = bestmetric - d_last_bestmetric + d_last_minmetric;
+                d_last_bestmetric = bestmetric;
+                d_last_minmetric = minmetric;
+                return correct_bits;
+            }
+#endif
+
 #ifdef DTV_SSE2
             int viterbi_decoder_impl::viterbi_get_output_sse2(
                     __m128i* mm0, __m128i* pp0, int ntraceback, unsigned char* outbuf)
@@ -636,7 +754,9 @@ namespace gr {
 
 #ifdef DTV_SSE2
                     viterbi_chunks_init_sse2(d_metric0, d_path0);
-                    #if defined(__aarch64__)
+                    #if defined(ISDBT_VITERBI_NEON)
+                    printf("[Viterbi decoder] Choosing NEON implementation (state in registers)\n");
+                    #elif defined(__aarch64__)
                     printf("[Viterbi decoder] Choosing SSE2 implementation (on NEON)\n");
 #else
                     printf("[Viterbi decoder] Choosing SSE2 implementation\n");
@@ -711,6 +831,18 @@ namespace gr {
                             }
                         }
 
+#ifdef ISDBT_VITERBI_NEON
+                        // the state in registers for the whole call
+                        int8x16_t nmm[4], npp[4];
+                        const int8x16_t nbt[2][2] = {
+                            { Branchtab27_sse2[0].v[0], Branchtab27_sse2[0].v[1] },
+                            { Branchtab27_sse2[1].v[0], Branchtab27_sse2[1].v[1] }
+                        };
+                        for (int i = 0; i < 4; i++) {
+                            nmm[i] = d_metric0[i];
+                            npp[i] = d_path0[i];
+                        }
+#endif
                         // This is actually the Viterbi decoder
                         for (int n = 0; n < nblocks; n++) {
                             /*
@@ -737,7 +869,9 @@ namespace gr {
                             for (int in_count = 0; in_count < d_nbits; in_count += 4) {
                                 { // every 4 bits (in_count % 4 == 0)
 
-#ifdef DTV_SSE2
+#if defined(ISDBT_VITERBI_NEON)
+                                    neon_butterfly2(nbt, &d_inbits[in_count & 0xfffffffc], nmm, npp);
+#elif defined(DTV_SSE2)
                                     viterbi_butterfly2_sse2(&d_inbits[in_count & 0xfffffffc],
                                             d_metric0,
                                             d_metric1,
@@ -754,7 +888,10 @@ namespace gr {
                                     if ((in_count > 0) && (in_count % 16) == 8) { // 8 or 11
                                         unsigned char c;
 
-#ifdef DTV_SSE2
+#if defined(ISDBT_VITERBI_NEON)
+                                        correct_bits = viterbi_get_output_neon(
+                                                nmm, npp, d_ntraceback, &c);
+#elif defined(DTV_SSE2)
                                         correct_bits = viterbi_get_output_sse2(
                                                 d_metric0, d_path0, d_ntraceback, &c);
 #else
@@ -796,6 +933,13 @@ namespace gr {
                                     }
                             }
                         }
+#ifdef ISDBT_VITERBI_NEON
+                        // the state goes on in the next call
+                        for (int i = 0; i < 4; i++) {
+                            d_metric0[i] = nmm[i];
+                            d_path0[i] = npp[i];
+                        }
+#endif
                     }
 
                     int to_out = noutput_items;

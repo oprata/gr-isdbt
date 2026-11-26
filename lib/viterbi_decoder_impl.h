@@ -34,6 +34,14 @@
 #endif
 #endif
 
+// On aarch64 the decoder keeps its metrics and paths in NEON registers for a
+// whole call of general_work instead of loading and storing them at every
+// butterfly (viterbi_decoder_impl.cc). The same operations in the same order
+// as the SSE2 code: the same output.
+#if defined(DTV_SSE2) && defined(__aarch64__)
+#define ISDBT_VITERBI_NEON 1
+#endif
+
 /* The two generator polynomials for the NASA Standard K=7 code.
  * Since these polynomials are known to be optimal for this constraint
  * length there is not much point in changing them.
@@ -148,6 +156,12 @@ namespace gr {
                         __m128i* pp0,
                         int ntraceback,
                         unsigned char* outbuf);
+#ifdef ISDBT_VITERBI_NEON
+                int viterbi_get_output_neon(int8x16_t mm0[4],
+                        int8x16_t pp0[4],
+                        int ntraceback,
+                        unsigned char* outbuf);
+#endif
 #else
                 void viterbi_chunks_init_generic(unsigned char* mm0, unsigned char* pp0);
                 void viterbi_butterfly2_generic(unsigned char* symbols,
