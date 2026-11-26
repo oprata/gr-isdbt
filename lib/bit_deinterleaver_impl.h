@@ -31,6 +31,7 @@
 #define INCLUDED_ISDBT_BIT_DEINTERLEAVER_IMPL_H
 
 #include <isdbt/bit_deinterleaver.h>
+#include <vector>
 
 namespace gr {
   namespace isdbt {
@@ -56,12 +57,13 @@ namespace gr {
          int d_carriers_per_segment; 
          int d_noutput; 
 
-         //Here are the symbols. To create an output I have to check
-         //several symbols back. Where and how many depends on the 
-         //constellation size. 
-         //TODO deques are worse than circular_buffers. We should eventually migrate
-         //them all to this structure. 
-         std::vector<std::deque<unsigned char> *> d_shift; 
+         // The last d_hist_len input bytes (the longest delay, oldest first)
+         // followed, during a call, by the call's input: the output of a
+         // carrier reads bit b d_delay[b] carriers back in this one buffer.
+         // (Was a deque per layer, one push_front, six indexed reads and a
+         // pop_back per carrier; the same bytes are read.)
+         int d_hist_len;
+         std::vector<unsigned char> d_buf;
 
 
      public:

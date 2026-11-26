@@ -35,6 +35,8 @@
 #include "bit_deinterleaver_impl.h"
 
 #include <stdio.h>
+#include <algorithm>
+#include <cstring>
 
 namespace gr {
     namespace isdbt {
@@ -106,9 +108,6 @@ namespace gr {
             //d_noutput = d_total_segments * d_carriers_per_segment; 
 			printf("d_noutput: %d\n",d_noutput);
 
-            for (int layer = 0; layer<d_total_layers; layer++){
-                d_shift.push_back(new std::deque<unsigned char>(120,0)); 
-            }
 
             if (d_const_size==4) {
 				d_delay = d_delay_qpsk;
@@ -119,6 +118,11 @@ namespace gr {
 			} else {
 				std::cout << "bit_deinterleaver: error in d_const_size\n";                  
 			}
+            // the history starts as the 120 zeros the deque started with
+            d_hist_len = 120;
+            for (int b = 0; b < d_num_bits; b++)
+                d_hist_len = std::max(d_hist_len, d_delay[b]);
+            d_buf.assign(d_hist_len, 0);
 
 
             /*if (d_const_size_A==4) {
@@ -158,11 +162,27 @@ namespace gr {
          */
         bit_deinterleaver_impl::~bit_deinterleaver_impl()
         {
-            while (!d_shift.empty()) {
-                delete d_shift.back();
-                d_shift.pop_back();
+        }
+
+        namespace {
+        // out[t] = OR over b of (cur[t - delay[b]] & (1 << b)): bit b of the
+        // output comes from the input delay[b] carriers back. NB known at
+        // compile time, so the loop over t is vectorised.
+        template <int NB>
+        void deinterleave(const unsigned char* cur, unsigned char* __restrict out, int n,
+                          const int* delay)
+        {
+            const unsigned char* p[NB];
+            for (int b = 0; b < NB; b++)
+                p[b] = cur - delay[b];
+            for (int t = 0; t < n; t++) {
+                unsigned char v = 0;
+                for (int b = 0; b < NB; b++)
+                    v |= (unsigned char)(p[b][t] & (1u << b));
+                out[t] = v;
             }
         }
+        } // namespace
 
         /*
          * Our work function.
@@ -182,39 +202,28 @@ namespace gr {
 				//bool out_C_connected = output_items.size()>=3;
 
 				// Do <+signal processing+>
-                unsigned char aux; 
-                unsigned char mask; 
-			//printf("---BIT DEINTERLEAVER-> noutput_items = %d\n", noutput_items);				
-			for (int i=0; i<noutput_items/d_noutput; i++)
-			//for (int i=0; i<noutput_items; i++)
-			{
-                    //for (int layer=0; layer<d_total_layers; layer++)
-                    //{
-                        for (int carrier = 0; carrier<d_noutput; carrier++)
-                        {
-                            	// add new input symbol at beginning of container
-                            	// Older symbols are at bigger indexes for consistency
-                            	// with the d_delay implementation. 
-                            	d_shift[d_layer]-> push_front(in[i*d_noutput + carrier]); 
-                            	// Initialize aux variables to construct output
-                            	aux = 0; 
-                            	mask = 1; 
-                            	for (int b=0; b<d_num_bits; b++){
-                                // Least significant bits more delayed in interleaver,
-                                // so now delay more the most significant bits
-                                aux |= (*d_shift[d_layer])[d_delay[b]] & mask; 
-                                //aux |= d_shift[layer]->at(d_delay[b]) & mask; 
-                                mask = mask << 1;  
-                            	
-								}
-								
-								d_shift[d_layer]->pop_back();
-								out[i*d_noutput+carrier] = aux; 
-								
-						}
-                          
-					//} 
+                // whole input vectors, as the former loop (always all of them:
+                // a sync_interpolator asks for multiples of d_noutput)
+                const int n = (noutput_items / d_noutput) * d_noutput;
+                // the history, then this call's input
+                d_buf.resize(size_t(d_hist_len) + size_t(n));
+                std::memcpy(&d_buf[d_hist_len], in, size_t(n));
+                const unsigned char* cur = &d_buf[d_hist_len];
+                switch (d_num_bits) {
+                    case 2: deinterleave<2>(cur, out, n, d_delay); break;
+                    case 4: deinterleave<4>(cur, out, n, d_delay); break;
+                    case 6: deinterleave<6>(cur, out, n, d_delay); break;
+                    default:
+                        for (int t = 0; t < n; t++) {
+                            unsigned char v = 0;
+                            for (int b = 0; b < d_num_bits; b++)
+                                v |= (unsigned char)(cur[t - d_delay[b]] & (1u << b));
+                            out[t] = v;
+                        }
                 }
+                // keep the last d_hist_len bytes for the next call
+                std::memmove(&d_buf[0], &d_buf[n], size_t(d_hist_len));
+                d_buf.resize(size_t(d_hist_len));
                 // Tell runtime system how many output items we produced.
                 return noutput_items;
             }
