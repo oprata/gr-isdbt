@@ -720,8 +720,9 @@ namespace gr {
                     
                     set_tag_propagation_policy(TPP_DONT);
 
-                    // Allocate the buffer for the bits
-                    d_inbits = new (std::nothrow) unsigned char[d_nbits];
+                    // Allocate the buffer for the bits (and kDpSpan more: the
+                    // table's 16-byte copies of the last symbols pass the end)
+                    d_inbits = new (std::nothrow) unsigned char[d_nbits + kDpSpan];
                     if (d_inbits == NULL) {
                         GR_LOG_FATAL(d_logger, "Viterbi Decoder, cannot allocate memory for d_inbits.");
                         throw std::bad_alloc();
@@ -744,6 +745,40 @@ namespace gr {
                                     count++;
                                 }
                             }
+                        }
+                    }
+
+                    // The table (Rodada 80). Symbol i owns the positions after
+                    // the last bit of symbol i - 1 up to its own last bit (the
+                    // erasures before its bits), the last symbol also the
+                    // trailing erasures; together they cover the block once.
+                    {
+                        const int nvals = 1 << d_m;
+                        std::vector<int> last(d_nsymbols, -1);
+                        for (int p = 0; p < (int)d_depunct.size(); p++)
+                            if (d_depunct[p] >= 0)
+                                last[d_depunct[p] >> 3] = p;
+                        bool ok = true;
+                        std::vector<int> base(d_nsymbols, 0), end(d_nsymbols, 0);
+                        for (int i = 0; i < d_nsymbols; i++) {
+                            base[i] = i == 0 ? 0 : last[i - 1] + 1;
+                            end[i] = i == d_nsymbols - 1 ? (int)d_depunct.size() : last[i] + 1;
+                            if (last[i] < 0 || end[i] - base[i] > kDpSpan || end[i] < base[i])
+                                ok = false;
+                        }
+                        if (ok) {
+                            d_dp_base = base;
+                            d_dp_lut.assign((size_t)d_nsymbols * nvals * kDpSpan, 0);
+                            for (int i = 0; i < d_nsymbols; i++)
+                                for (int v = 0; v < nvals; v++) {
+                                    unsigned char* e =
+                                        &d_dp_lut[((size_t)i * nvals + v) * kDpSpan];
+                                    for (int p = base[i]; p < end[i]; p++) {
+                                        const int dv = d_depunct[p];
+                                        e[p - base[i]] =
+                                            (dv < 0) ? 2 : ((v >> (dv & 7)) & 1);
+                                    }
+                                }
                         }
                     }
 
@@ -853,7 +888,19 @@ namespace gr {
                              * TODO - reduce the number of branches while depuncturing.
                              */
                             // (positions precomputed in d_depunct; 2 = erasure)
-                            {
+                            if (!d_dp_lut.empty()) {
+                                // by table: one 16-byte copy per symbol, in
+                                // order (each copy's tail is overwritten by
+                                // the next symbol's); the bits above d_m of a
+                                // symbol byte are not read, as in the loop
+                                const unsigned char* sym = &in[n * d_nsymbols];
+                                const int vmask = (1 << d_m) - 1;
+                                const unsigned char* lut = d_dp_lut.data();
+                                for (int i = 0; i < d_nsymbols; i++)
+                                    std::memcpy(&d_inbits[d_dp_base[i]],
+                                            lut + ((size_t)(i << d_m) + (sym[i] & vmask)) * kDpSpan,
+                                            kDpSpan);
+                            } else {
                                 const unsigned char* sym = &in[n * d_nsymbols];
                                 const short* dp = d_depunct.data();
                                 const int ndp = (int)d_depunct.size();

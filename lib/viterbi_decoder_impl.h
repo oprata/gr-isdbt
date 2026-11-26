@@ -141,6 +141,13 @@ namespace gr {
                 // puncturing pattern restarts with each block): per position
                 // of d_inbits, -1 for an erasure, else symbol * 8 + bit.
                 std::vector<short> d_depunct;
+                // The same map by table (Rodada 80): symbol i of a block fills
+                // d_inbits[d_dp_base[i] ...] (its bits and the erasures up to
+                // its last bit, at most kDpSpan bytes) with one 16-byte copy
+                // from d_dp_lut[(i << d_m) + value]. Empty: the map loop.
+                static const int kDpSpan = 16;
+                std::vector<int> d_dp_base;
+                std::vector<unsigned char> d_dp_lut;
 
                 // This is used to get rid of traceback on the first frame
                 int d_init;
