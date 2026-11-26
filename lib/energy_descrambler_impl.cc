@@ -46,6 +46,7 @@ namespace gr {
             energy_descrambler_impl::init_prbs()
             {
                 d_reg = 0xa9;
+                d_pos = 0;
             }
 
         int
@@ -80,6 +81,14 @@ namespace gr {
                 gr::io_signature::make(1, 1, sizeof(unsigned char)*d_TSP_SIZE))
         {
             set_relative_rate(1.0); 
+
+            // The PRBS bytes once, with the same clock_prbs(8) as before
+            init_prbs();
+            d_prbs.resize(kPrbsPeriod + kPrbsPad);
+            for (int i = 0; i < kPrbsPeriod; i++)
+                d_prbs[i] = (unsigned char)clock_prbs(8);
+            for (int i = 0; i < kPrbsPad; i++)
+                d_prbs[kPrbsPeriod + i] = d_prbs[i];
 
             // I initiate the PRBS register (useful for testing)
             init_prbs();
@@ -149,27 +158,20 @@ namespace gr {
 				//printf("--- ENERGY DESCRAMBLER-> noutput_items = %d\n",noutput_items);
                 for (int i = 0; i < to_out; i++)
                 {
-                    
                     // The sync byte should be taken from the end and put in the beginning. 
-                    //out[i*d_TSP_SIZE] = d_SYNC; 
                     out[i*d_TSP_SIZE] = in[d_TSP_SIZE-1 + i*d_TSP_SIZE];
-                    //printf("in[%i]=%x\n",d_TSP_SIZE-1 + i*d_TSP_SIZE, in[d_TSP_SIZE-1 + i*d_TSP_SIZE]);
+                    // the 203 bytes XOR the PRBS bytes (the former clock_prbs(8)
+                    // per byte), read from the table in one vectorised loop
+                    const unsigned char* p = &d_prbs[d_pos];
+                    const unsigned char* src = in + i*d_TSP_SIZE;
+                    unsigned char* dst = out + i*d_TSP_SIZE + 1;
                     for (int byte = 0; byte < d_TSP_SIZE-1; byte++)
-                    {
-                        out[byte + i*d_TSP_SIZE+1] = in[byte + i*d_TSP_SIZE] ^ clock_prbs(8);
-                        //printf("in[%i]=%x\n",byte + i*d_TSP_SIZE, in[byte + i*d_TSP_SIZE]);
-                        
-                        //out[byte + i*d_TSP_SIZE] = in[byte + i*d_TSP_SIZE] ^ clock_prbs(8);
-                    }
-                    //printf("-----------");
+                        dst[byte] = src[byte] ^ p[byte];
                     // For subsequent blocks PRBS is clocked also on SYNC
                     // but its output is not used
-                    clock_prbs(8);
-                    // d_SYNC should be in this position, but I would like to verify it. 
-                    //out[d_TSP_SIZE-1 + i*d_TSP_SIZE] = in[d_TSP_SIZE-1 + i*d_TSP_SIZE];
-                    //printf("out[%i]=%x\n", i*d_TSP_SIZE, out[i*d_TSP_SIZE]);
-                    
-                     //printf("DESCRAMBLER: in[%i]=%x\n", d_TSP_SIZE-1 + i*d_TSP_SIZE, in[d_TSP_SIZE-1 + i*d_TSP_SIZE]);
+                    d_pos += d_TSP_SIZE;
+                    if (d_pos >= kPrbsPeriod)
+                        d_pos -= kPrbsPeriod;
                 }
 
 

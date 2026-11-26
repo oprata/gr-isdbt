@@ -31,6 +31,7 @@
 #define INCLUDED_ISDBT_ENERGY_DESCRAMBLER_IMPL_H
 
 #include <isdbt/energy_descrambler.h>
+#include <vector>
 
 namespace gr {
   namespace isdbt {
@@ -43,6 +44,15 @@ namespace gr {
 
       // Register for PRBS
       int d_reg;
+
+      // The PRBS bytes from init_prbs() on (Rodada 80): 8 clocks of the
+      // 15-bit register per byte, kPrbsPeriod bytes (8 periods of the
+      // register, after which the bytes repeat) and kPrbsPad more so that
+      // a packet is read without wrapping. d_pos: the next byte.
+      static const int kPrbsPeriod = 32767;
+      static const int kPrbsPad = 256;
+      std::vector<unsigned char> d_prbs;
+      int d_pos;
 
       // Index
       int d_index;
