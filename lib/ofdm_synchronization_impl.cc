@@ -958,6 +958,16 @@ namespace gr {
                 d_consumed = 0;
                 d_out = 0;
 
+                // The range in which the CP is searched, relative to the start of the
+                // current symbol's input (the full search covers all of it).
+                const int win_hi = 2 * d_fft_length + d_cp_length - 1;
+                const int win_lo = d_cp_length + d_fft_length - 1;
+                // How far from its ends the tracked CP position is kept (twice the
+                // larger tracking window), and how many more samples than usual one
+                // call may consume to keep it there: the forecast leaves at least a
+                // CP of input beyond what the last symbol reads.
+                const int cp_margin = 32;
+                int extra_budget = d_cp_length / 2;
 
                 for (int i = 0; i < noutput_items ; i++) 
                 {
@@ -1010,8 +1020,6 @@ namespace gr {
                         // tracking noise lets d_cp_start creep up by up to 16 per symbol and
                         // ml_sync() writes past d_norm (heap corruption, random crashes when
                         // there is no signal).
-                        const int win_hi = 2 * d_fft_length + d_cp_length - 1;
-                        const int win_lo = d_cp_length + d_fft_length - 1;
                         if (d_cp_start > win_hi) d_cp_start = win_hi;
                         if (d_cp_start < win_lo) d_cp_start = win_lo;
                         d_cp_found = ml_sync(&in[d_consumed], std::min(d_cp_start + 8, win_hi), std::max(d_cp_start - 8, win_lo), &cp_start_temp, &coarse_freq_temp);
@@ -1215,6 +1223,25 @@ namespace gr {
 
                     int delta_pos = required_for_interpolation - (d_fft_length+d_cp_length);
                     d_moved_cp = (delta_pos!=0);
+
+                    // Without interpolation the CP drifts through the input at the rate of
+                    // the clock difference between transmitter and receiver (~1 sample per
+                    // second at 0.1 ppm), and the tracking above follows it 8 samples at a
+                    // time. Left alone, d_cp_start reaches an end of the search range within
+                    // hours; both windows are then clamped there, miss the CP, and a good
+                    // signal is lost (full search, resync). Move the start of the next symbol
+                    // instead: consuming 'shift' more samples puts the same input sample at
+                    // d_cp_start - shift, so every later search and FFT reads the samples it
+                    // would have read, from a position away from the ends.
+                    int shift = 0;
+                    if (d_cp_start < win_lo + cp_margin)
+                        shift = d_cp_start - (win_lo + cp_margin);
+                    else if (d_cp_start > win_hi - cp_margin)
+                        shift = std::min(d_cp_start - (win_hi - cp_margin), extra_budget);
+                    if (shift > 0)
+                        extra_budget -= shift;
+                    d_consumed += shift;
+                    d_cp_start -= shift;
                }
 
                 // Tell runtime system how many input items we consumed on
