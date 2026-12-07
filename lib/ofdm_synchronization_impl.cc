@@ -33,6 +33,7 @@
 
 #include <gnuradio/io_signature.h>
 #include "ofdm_synchronization_impl.h"
+#include <cmath>
 
 // The loops below replace VOLK calls and must give the same bits: each product
 // rounded on its own before it is added, as VOLK did. GCC fuses a multiply and
@@ -84,6 +85,23 @@ void equalize(gr_complex *out, const gr_complex *in, const gr_complex *h, int n)
         const float pi = ai * hr - ar * hi;
         const float inv = 1.0f / (hr * hr + hi * hi);
         out[k] = gr_complex(pr * inv, pi * inv);
+    }
+}
+
+// |z| of each point, as VOLK's generic kernel computes it and its SSE and
+// AVX kernels give it: each square rounded on its own, their sum, then the
+// correctly rounded square root. The NEON kernel of VOLK 2.0 (GNU Radio
+// 3.8) takes two ~8-bit estimates instead, with no refinement step: the
+// error, a few hundredths of the value at the peak of the CP metric, moves
+// its maximum by up to 5 samples from one symbol to the next, and the
+// tracking window then loses a CP that is there.
+ISDBT_NO_FMA
+void magnitude(float *out, const gr_complex *in, int n)
+{
+    ISDBT_NO_FMA_BODY
+    for (int k = 0; k < n; k++) {
+        const float re = in[k].real(), im = in[k].imag();
+        out[k] = std::sqrt(re * re + im * im);
     }
 }
 
@@ -874,7 +892,7 @@ namespace gr {
                 // Init lambda with gamma
                 low = 0;
                 size = lookup_start - lookup_stop;
-                volk_32fc_magnitude_32f(&d_lambda[low], &d_gamma[low], size);
+                magnitude(&d_lambda[low], &d_gamma[low], size);
 
                 // Calculate lambda
                 low = 0;
